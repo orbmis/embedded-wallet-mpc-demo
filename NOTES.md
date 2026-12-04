@@ -1,149 +1,73 @@
 # NOTES
 
 ## Environment
-- Node: v22.22.3 (via nvm), active v20.18.1 — use `nvm use 22` before pnpm commands
-- Docker: 20.10.12 (desktop-linux context required)
-- Docker Compose: v2.2.3 bundled; upgraded to v2.24.0 as CLI plugin at ~/.docker/cli-plugins/docker-compose
+
+- Node: v22.22.3 (via nvm), system default is v20 — use `nvm use 22` before pnpm commands
+- Docker: Colima (`shielded-dusd` profile) is the active Docker daemon
+  - Socket: `~/.colima/shielded-dusd/docker.sock`
+  - Docker Desktop is installed but its socket (`/var/run/docker.sock`) is unresponsive
+  - Makefile auto-sets `DOCKER_HOST` to the Colima socket when it exists
+- Docker Compose: v2.x bundled with Colima
 - pnpm: 11.18.0
 - OpenSSL: 3.6.3
-- DOCKER_CONTEXT=desktop-linux required (Docker Desktop uses a non-default socket)
 
-## Deviations from PLAN.md
-1. Docker Compose < 2.24 does not support `restart: true` in `depends_on`. Installed v2.24.0 as CLI plugin.
-2. `infra/compose.app.yml` overrides `iframe`/`iframe-sample` depends_on without `restart: true` for compatibility (these lines are only needed for <2.24, harmless with 2.24).
-3. `docker compose` requires `--env-file` to be a single file; Docker Compose v2.2.3 doesn't support multiple `--env-file`. Workaround: merge `.env.opensigner` and `.env.google` into `.env.combined`.
-4. TypeScript strict mode in auth_service requires bracket notation: `process.env["GOOGLE_CLIENT_ID"]` not `process.env.GOOGLE_CLIENT_ID`.
-5. `better-auth` v1.7.x: `useSession` is a method on the authClient object (`authClient.useSession()`), not a standalone import from `better-auth/react`.
-6. Next.js 15 App Router: `ssr: false` in `next/dynamic` is only allowed inside a Client Component. Added `components/ClientShell.tsx` as a client wrapper.
-7. Hot storage `GET /v2/accounts` returns `{ object: "list", data: [...], ... }` not a raw array.
+## MPC implementation notes
 
-## Iframe request shapes (from sample/index.html)
-### createAccountIframe
-```json
-{
-  "uuid": "<uuid>",
-  "accountType": "Smart Account",
-  "chainType": "EVM",
-  "chainId": 11155111,
-  "publishableKey": "<JWT>",
-  "accessToken": "<JWT>",
-  "userEntropy": "TODO",
-  "projectEntropy": "TODO",
-  "playerID": "<userId>",
-  "thirdPartyProvider": null,
-  "thirdPartyTokenType": "jwt",
-  "encryptionKey": null,
-  "encryptionPart": "<shield_encryption_part> OR null if using encryptionSession",
-  "encryptionSession": "<session_id> OR null",
-  "openfortURL": "http://localhost:7054",
-  "shieldURL": "http://localhost:7053",
-  "shieldAPIKey": "<shield_api_key>",
-  "recovery": {
-    "auth": "custom",
-    "token": "<JWT>",
-    "authProvider": "authservice",
-    "tokenType": "jwt",
-    "encryptionSession": "<session_id> OR null"
-  }
-}
-```
+### Protocol: Lindell 2PC-ECDSA
 
-### signMessage
-```json
-{
-  "uuid": "<uuid>",
-  "message": "<Uint8Array of encoded message>",
-  "requestConfiguration": {
-    "token": "<JWT>",
-    "thirdPartyProvider": null,
-    "thirdPartyTokenType": "jwt",
-    "publishableKey": "<JWT>",
-    "openfortURL": "http://localhost:7054"
-  }
-}
-```
+- **DKG**: multiplicative share split — browser holds `x1`, server holds `x2`, joint public key `Q = x1·x2·G`
+- **Signing**: Paillier homomorphic encryption lets server compute `Enc(k2⁻¹·(hash + r·x1·x2))` without learning `x1`
+- **Paillier bit-width**: 1024-bit (demo). Use 2048-bit in production.
+- **EIP-191**: applied in the browser before the hash is sent to the server (`web/lib/mpc.ts:eip191HashRaw32`)
 
-### confirmRecover (project entropy)
-```json
-{
-  "uuid": "<uuid>",
-  "recovery": {
-    "auth": "custom",
-    "token": "<JWT>",
-    "authProvider": "authservice",
-    "tokenType": "jwt",
-    "encryptionSession": "<session_id> OR null"
-  },
-  "publishableKey": "<JWT>",
-  "shieldAPIKey": "<shield_api_key>",
-  "accessToken": "<JWT>",
-  "playerID": "<userId>",
-  "account": "<accountId>",
-  "thirdPartyProvider": null,
-  "thirdPartyTokenType": "jwt",
-  "encryptionKey": null,
-  "encryptionPart": "<shield_encryption_part> OR null",
-  "encryptionSession": "<session_id> OR null",
-  "passkey": null,
-  "openfortURL": "http://localhost:7054",
-  "shieldURL": "http://localhost:7053"
-}
-```
+### Browser share storage
 
-## Hot storage /v2/accounts response shape
-```json
-{
-  "object": "list",
-  "data": [
-    { "id": "...", "address": "0x...", ... }
-  ],
-  "start": 0,
-  "end": 0,
-  "total": 1
-}
-```
+Stored in IndexedDB at the app's own origin (`localhost:7060`) under key `mpc_share_v1_{userId}`.
+No iframe sandboxing is needed — security comes from the key never being assembled, not origin isolation.
 
-## Iframe create/sign/recover response shapes (empirically observed)
-### create result
-```json
-{
-  "uuid": "<uuid>",
-  "account": "<account-id-string>",
-  "success": true,
-  "deviceID": "...",
-  "address": "0x..."   (appears after first 120 chars in log)
-}
-```
-Key: `account` = account ID (not `accountId` or `id`); `address` = wallet address.
+### Recovery mechanism (demo trade-off)
 
-### sign result
-```json
-{
-  "uuid": "<uuid>",
-  "success": true,
-  "signature": "0x..."
-}
-```
-Signing uses EIP-191 (recoverMessageAddress with EIP-191 prefix) — verified in test 2.
+The server stores an AES-256-GCM encrypted copy of the browser share at DKG time.
+On recovery, the server decrypts and returns it over an authenticated WebSocket.
 
-### recover result
-Similar to create; `address` field present but position may vary.
-Recovery falls back to `existingAddress` from hot_storage if not in result.
+**Implication**: the server holds both shares' material and can reconstruct the private key.
+This matches the custodial risk of the previous OpenSigner demo but makes it explicit.
+In production, replace with a user-controlled recovery credential (see PRODUCTION.md).
 
-## Encryption session approach
-Preferred path attempted but Shield v0.5.2 restarts under test load (multiple consecutive test runs), invalidating in-memory sessions. Implemented automatic fallback:
-1. `/api/shield/session` tries `POST /project/encryption-session` → returns `{session_id}` if Shield is healthy
-2. If Shield is down or returns error → returns `{encryption_part}` directly (DEMO ONLY — custodial risk)
-Client uses `encryptionSession` if `session_id` is returned, otherwise `encryptionPart`.
+### WebSocket protocol
 
-**DEMO ONLY label applies to encryptionPart fallback**: the server holds both `SHIELD_API_SECRET` and `SHIELD_ENCRYPTION_PART`, so the operator can reconstruct any user's key. In production, use a third-party custody model for the encryption part.
+Single-round per ceremony (browser sends one message, server responds once, connection closes):
+- `/keygen`: `keygen_init` → `keygen_complete`
+- `/sign`: `sign_init` → `sign_respond`
+- `/refresh`: `refresh_init` → `refresh_respond`
 
-Fallback (encryptionPart direct) labeled as DEMO ONLY but not implemented in production path.
+All WebSocket upgrades require `?jwt=<token>` query parameter, verified against JWKS.
 
-## Signing hashing scheme
-(TBD — determined empirically by testing which viem recovery method matches)
-Default assumption: EIP-191 (`recoverMessageAddress({ message, signature })`).
+## Service structure
 
-## Google OAuth credentials
-Provided by user. Stored in `.env.google` (gitignored).
-Client ID: 464560292107-gbvl15lrpe2ecdr74p6t11svpvm6rqo8.apps.googleusercontent.com
+Replaced the OpenSigner vendor stack (`vendor/opensigner/`) with two purpose-built services:
+
+| Service | Port | Location | Role |
+|---|---|---|---|
+| `auth_service` | 7052 | `services/auth/` | better-auth Express server, JWT issuance, JWKS |
+| `mpc-server` | 7055 | `mpc-server/` | Lindell Party 2 — DKG, signing, recovery |
+| `postgres` | 7056 | Docker image | Shared DB for both services |
+
+Removed services: `iframe` (:7050), `hot_storage` (:7054), `cold_storage`/Shield (:7053), `iframe-sample` (:7051).
+
+## Known issues / deviations
+
+1. **pnpm in Docker**: pnpm 10+ blocks `esbuild` build scripts (`ERR_PNPM_IGNORED_BUILDS`) in containers without TTY approval. Service Dockerfiles use `npm install` instead.
+2. **magic-string ESM**: `@tailwindcss/postcss` v4 pulls in `magic-string@1.4.5` (ESM-only), which breaks Next.js webpack's PostCSS loader (`ERR_REQUIRE_ESM`). Fixed by pinning `magic-string` to `0.30.14` via pnpm overrides in `web/package.json`.
+3. **@biconomy/abstractjs peer warning**: `@biconomy/abstractjs@2.0.3` declares a peer dep on `@noble/curves@2.0.1`; we use `2.4.0`. Works in practice — not a runtime issue.
+4. **@noble/curves v2 API change**: `ProjectivePoint` → `Point`, `utils.randomPrivateKey` → `utils.randomSecretKey`, `CURVE.n` → `Point.CURVE().n`.
+5. **Migration path**: migrations SQL file path in `mpc-server/src/db.ts` is `../migrations/...` relative to `src/`, resolving to `/app/migrations/` inside the container.
+
+## better-auth integration notes
+
+- `useSession` is a method on the authClient object: `authClient.useSession()` (not a standalone React hook)
+- JWT plugin endpoint: `GET /api/auth/token` — requires a valid session cookie
+- JWKS endpoint: `GET /.well-known/jwks.json` — used by mpc-server for token verification
+- `BETTER_AUTH_BASE_URL` must match the URL the browser uses to reach auth_service (`http://localhost:7052`)
+- Google OAuth credentials stored in `.env.mpc` (gitignored)
+  - Client ID: 464560292107-gbvl15lrpe2ecdr74p6t11svpvm6rqo8.apps.googleusercontent.com

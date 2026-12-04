@@ -14,17 +14,24 @@
   },
   "dependencies": {
     "@biconomy/abstractjs": "2.0.3",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^1.8.0",
     "@tailwindcss/postcss": "^4.3.5",
     "better-auth": "^1.7.26",
     "canvas-confetti": "^1.9.4",
     "jose": "^6.2.18",
     "next": "^15.5.29",
-    "penpal": "^7.0.6",
+    "paillier-bigint": "^3.4.3",
     "permissionless": "^0.5.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5",
     "viem": "^2.58.1"
+  },
+  "pnpm": {
+    "overrides": {
+      "magic-string": "0.30.14"
+    }
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
