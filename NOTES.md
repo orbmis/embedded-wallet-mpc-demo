@@ -70,4 +70,3 @@ Removed services: `iframe` (:7050), `hot_storage` (:7054), `cold_storage`/Shield
 - JWKS endpoint: `GET /.well-known/jwks.json` — used by mpc-server for token verification
 - `BETTER_AUTH_BASE_URL` must match the URL the browser uses to reach auth_service (`http://localhost:7052`)
 - Google OAuth credentials stored in `.env.mpc` (gitignored)
-  - Client ID: 464560292107-gbvl15lrpe2ecdr74p6t11svpvm6rqo8.apps.googleusercontent.com
