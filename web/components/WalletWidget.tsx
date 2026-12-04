@@ -2,7 +2,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { authClient, signInWithGoogle, signUpEmail, signInEmail, signOut, getJwt } from "@/lib/auth";
-import { create, sign, signRaw, recover } from "@/lib/signer";
+import { create, sign, signRaw, recover, loadShare, clearLocalShare, setSignerUserId } from "@/lib/signer";
 import { getNetwork } from "@/lib/networks";
 import { useWalletNetwork } from "@/lib/useWalletNetwork";
 import { verifySignature } from "@/lib/chain";
@@ -13,7 +13,7 @@ import ActivityLog, { type LogEntry } from "./ActivityLog";
 type WalletState = "signedOut" | "noWallet" | "needsRecovery" | "ready" | "busy";
 
 const DEV_LOGIN = process.env["NEXT_PUBLIC_DEV_EMAIL_LOGIN"] === "true";
-const HOT_URL   = process.env["NEXT_PUBLIC_HOT_STORAGE_URL"] ?? "http://localhost:7054";
+const MPC_URL   = process.env["NEXT_PUBLIC_MPC_SERVER_URL"] ?? "http://localhost:7055";
 
 function trunc(s: string | null | undefined, n = 8) {
   if (!s) return "(empty)";
@@ -186,8 +186,6 @@ export default function WalletWidget() {
 
   const [state,            setState]           = useState<WalletState>("busy");
   const [address,          setAddress]         = useState("");
-  const [existingAccountId, setExistingAccountId] = useState("");
-  const [existingAddress,  setExistingAddress] = useState("");
   const [logs,             setLogs]            = useState<LogEntry[]>([]);
   const [error,            setError]           = useState<string | null>(null);
   const [pending,          setPending]         = useState<PendingRequest | null>(null);
@@ -224,40 +222,27 @@ export default function WalletWidget() {
     walletProvider.setAccount(state === "ready" ? address : null);
   }, [state, address]);
 
-  const getEncryptionParams = useCallback(async (jwt: string) => {
-    try {
-      const res = await fetch("/api/shield/session", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${jwt}` },
-      });
-      if (res.ok) {
-        const d = (await res.json()) as { session_id?: string; encryption_part?: string };
-        if (d.session_id)       { log(`enc session: ${trunc(d.session_id)}`);  return { encryptionSession: d.session_id }; }
-        if (d.encryption_part)  { log("enc part fallback");                    return { encryptionPart: d.encryption_part }; }
-      }
-    } catch { /* fall through */ }
-    return {};
-  }, []);
-
   const checkWalletState = useCallback(async () => {
     if (!userId) return;
     log("checking wallet…");
+    setSignerUserId(userId);
     try {
+      // Check local IndexedDB first (fast path)
+      const local = await loadShare(userId);
+      if (local) {
+        log(`local share found: ${trunc(local.address)}`);
+        setAddress(local.address);
+        setState("ready");
+        return;
+      }
+      // No local share — ask server if this user has an MPC share on file
       const jwt = await getJwt();
-      const res = await fetch(`${HOT_URL}/v2/accounts`, { headers: { Authorization: `Bearer ${jwt}` } });
-      if (!res.ok) { setState(res.status === 401 ? "signedOut" : "noWallet"); return; }
-      const data = (await res.json()) as Record<string, unknown>;
-      const accounts = (Array.isArray(data["data"]) ? data["data"] : []) as Record<string, unknown>[];
-      if (accounts.length === 0) { setState("noWallet"); return; }
-      const acc  = accounts[0]!;
-      const id   = (acc["id"] ?? acc["account_id"] ?? "") as string;
-      const addr = (acc["address"] ?? acc["account_address"] ?? "") as string;
-      log(`account: ${trunc(id)}`);
-      setExistingAccountId(id);
-      setExistingAddress(addr);
-      if (!addr) { setState("needsRecovery"); return; }
-      setAddress(addr);
-      setState("ready");
+      const res = await fetch(`${MPC_URL}/users/${userId}/exists`, {
+        headers: { Authorization: `Bearer ${jwt}` },
+      });
+      if (!res.ok) { setState("noWallet"); return; }
+      const { exists } = (await res.json()) as { exists: boolean };
+      setState(exists ? "needsRecovery" : "noWallet");
     } catch (e) {
       log(`check error: ${(e as Error).message}`);
       setState("noWallet");
@@ -274,33 +259,28 @@ export default function WalletWidget() {
 
   async function handleCreate() {
     setState("busy"); setError(null);
+    log("generating MPC key (this takes ~2s)…");
     try {
       const jwt = await getJwt();
-      const enc = await getEncryptionParams(jwt);
-      const result = await create({ jwt, userId: session!.user.id, chainId: network.chain.id, ...enc });
-      const raw  = result as unknown as Record<string, unknown>;
-      const addr = (raw["address"] ?? raw["account_address"] ?? "") as string;
-      setAddress(addr);
+      const result = await create({ jwt, userId: session!.user.id });
+      setAddress(result.address);
       setState("ready");
     } catch (e) { setError((e as Error).message); setState("noWallet"); }
   }
 
   async function handleRecover() {
-    if (!existingAccountId) return;
     setState("busy"); setError(null);
     try {
       const jwt = await getJwt();
-      const enc = await getEncryptionParams(jwt);
-      const result = await recover({ jwt, userId: session!.user.id, accountId: existingAccountId, ...enc });
-      const raw  = result as unknown as Record<string, unknown>;
-      const addr = (raw["address"] ?? raw["account_address"] ?? existingAddress ?? "") as string;
-      setAddress(addr);
+      const result = await recover({ jwt, userId: session!.user.id });
+      setAddress(result.address);
       setState("ready");
     } catch (e) { setError((e as Error).message); setState("needsRecovery"); }
   }
 
   async function handleLogout() {
     await signOut();
+    clearLocalShare();
     setAddress(""); setState("signedOut");
   }
 
@@ -486,7 +466,7 @@ export default function WalletWidget() {
                 className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-2.5 rounded-xl text-sm font-semibold hover:opacity-90 transition-opacity shadow-sm shadow-indigo-200">
                 Create wallet
               </button>
-              <p className="text-xs text-slate-400 text-center">Key split across device, hot &amp; cold storage</p>
+              <p className="text-xs text-slate-400 text-center">2-party MPC — key never assembled</p>
             </div>
           )}
 

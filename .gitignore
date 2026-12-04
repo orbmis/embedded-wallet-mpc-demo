@@ -9,3 +9,4 @@ web/playwright-report/
 web/tsconfig.tsbuildinfo
 vendor/opensigner/
 node_modules/
+.env.mpc

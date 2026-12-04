@@ -1,0 +1,55 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: mpc
+    ports:
+      - "7056:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  auth_service:
+    build:
+      context: ../services/auth
+    restart: unless-stopped
+    ports:
+      - "7052:3000"
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/mpc
+      JWT_SECRET: ${JWT_SECRET}
+      BETTER_AUTH_BASE_URL: http://localhost:7052
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      ALLOWED_ORIGINS: http://localhost:7060
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mpc-server:
+    build:
+      context: ../mpc-server
+    restart: unless-stopped
+    ports:
+      - "7055:7055"
+    environment:
+      PORT: 7055
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/mpc
+      JWKS_URL: http://auth_service:3000/.well-known/jwks.json
+      MPC_SERVER_SHARE_KEY: ${MPC_SERVER_SHARE_KEY}
+      ALLOWED_ORIGINS: http://localhost:7060
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auth_service:
+        condition: service_started
+
+volumes:
+  postgres_data:
